@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Strings that only exist in the native Android app. The shared ones live in strings.xml (generated). -->
+<resources>
+    <string name="native_app_name">Ios Refresher</string>
+    <string name="native_back">Back</string>
+    <string name="native_language_system">System default</string>
+    <string name="native_pair_connecting">Connecting to the device…</string>
+    <string name="native_pair_denied">Trust was denied on the device. Cancel and try again.</string>
+    <string name="native_pair_failed">Pairing failed: %1$s</string>
+    <string name="native_delete_app_id_message">Delete the App ID %1$s?</string>
+    <string name="native_revoke_certificate_message">Revoke the certificate %1$s?</string>
+    <string name="native_ipa_open_failed">Could not open the selected file</string>
+    <string name="native_settings_section_server">Server</string>
+    <string name="native_settings_section_actions">Maintenance</string>
+    <string name="native_settings_section_security">Security</string>
+    <string name="native_device_connection">%1$s · iOS %2$s</string>
+    <string name="native_root_section">KernelSU Root</string>
+    <string name="native_root_checking">Checking root access…</string>
+    <string name="native_root_ksu_active">KernelSU active (%1$s)</string>
+    <string name="native_root_ksu_summary">Direct USB access enabled via KernelSU root helper. No Android USB permission dialog needed.</string>
+    <string name="native_root_generic_active">Root active (%1$s)</string>
+    <string name="native_root_generic_summary">Root su shell detected. Using direct USB helper over /dev/bus/usb.</string>
+    <string name="native_root_unavailable">Root not granted</string>
+    <string name="native_root_recheck">Check Root</string>
+    <string name="native_usb_rescan">Rescan USB</string>
+    <string name="native_usb_hint">Connect your iPhone or iPad with a USB data cable, unlock it, and tap Trust.</string>
+    <string name="native_apps_section">Installed Apps &amp; Refresh</string>
+    <string name="native_apps_hint">iOS does not allow extracting installed decrypted IPAs on non-jailbroken devices. Attach each app\'s .ipa once to cache it locally, then refresh in one tap before the 7-day expiry.</string>
+    <string name="native_apps_refresh_list">Refresh List</string>
+    <string name="native_apps_refresh_all">Refresh All Cached (%1$d)</string>
+    <string name="native_apps_loading">Loading installed apps…</string>
+    <string name="native_apps_empty">Select a connected iOS device to list installed apps.</string>
+    <string name="native_apps_none_found">No user apps found on this device.</string>
+    <string name="native_apps_sideloaded_badge">Sideloaded</string>
+    <string name="native_apps_cached_days">Cached · ~%1$s days left</string>
+    <string name="native_apps_cached_expired">Cached · Expired</string>
+    <string name="native_apps_cached_ready">Cached · Ready to refresh</string>
+    <string name="native_apps_not_cached">Not cached yet</string>
+    <string name="native_apps_btn_refresh">Refresh</string>
+    <string name="native_apps_btn_attach">Attach IPA</string>
+    <string name="native_apps_btn_remove_cache">Remove Cache</string>
+    <string name="native_apps_failed_load">Failed to load installed apps</string>
+    <string name="native_apps_loaded">Loaded %1$d apps (%2$d sideloaded)</string>
+    <string name="native_apps_refresh_no_cache">No cached IPAs match the installed apps yet.</string>
+    <string name="native_apps_refreshing_all">Refreshing %1$d/%2$d: %3$s…</string>
+    <string name="native_apps_refreshed_all">Refreshed %1$d app(s)!</string>
+    <string name="native_apps_refreshed_one">Refreshed %1$s!</string>
+    <string name="native_apps_cached_mismatch">Selected IPA is %1$s (cached under its own Bundle ID).</string>
+    <string name="native_apps_cached_saved">Cached %1$s (%2$s) for future refreshes.</string>
+    <string name="native_apps_cache_removed">Removed cached IPA for %1$s.</string>
+    <string name="native_apps_cache_only_toast">Cached %1$s. Log in and select a device to install or refresh it.</string>
+    <string name="native_refresh_all_failed">Refresh failed</string>
+    <string name="native_more_tools">Sideloading &amp; Installers</string>
+    <string name="native_root_detected_usb">USB Apple devices detected: %1$d</string>
+    <string name="native_root_no_usb">No Apple USB device currently detected on /sys/bus/usb/devices.</string>
+</resources>

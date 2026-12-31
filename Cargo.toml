@@ -1,0 +1,6 @@
+[workspace]
+members = ["core", "src-tauri", "android/bridge"]
+resolver = "3"
+
+[patch.crates-io]
+isideload = { path = "vendor/isideload-0.4.6" }

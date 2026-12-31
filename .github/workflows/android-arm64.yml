@@ -1,0 +1,123 @@
+name: Build Android APK (ARM64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - '.github/workflows/android-arm64.yml'
+      - 'android/**'
+      - 'core/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Set up Android command-line tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+          log-accepted-android-sdk-licenses: 'false'
+      - name: Install SDK and NDK
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358"
+      - name: Verify Android platform installation
+        run: test -f "$ANDROID_HOME/platforms/android-37.0/android.jar"
+      - name: Install Rust and native build tools
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add aarch64-linux-android
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libclang-dev pkg-config libdbus-1-dev
+      - name: Verify host D-Bus development dependency
+        run: pkg-config --modversion dbus-1
+      - name: Prepare checksum-pinned Android TLS transport
+        run: |
+          python3 android/prepare_tls.py
+          cargo metadata --locked --format-version 1 > /tmp/metadata.json
+          python3 -c 'import json; d=json.load(open("/tmp/metadata.json")); p=[x for x in d["packages"] if x["name"]=="reqwest"]; assert len(p)==1 and p[0]["version"]=="0.13.5" and "/android/.tls/reqwest-0.13.5/" in p[0]["manifest_path"]; print(p[0]["manifest_path"])'
+          cargo test --locked -p iloader-core --lib security_tests::anisette_https_only
+      - name: Check public Anisette endpoints from CI (diagnostic only)
+        run: |
+          for HOST in ani.jkcoxson.com ani2.stikstore.app ani3.stikstore.app; do
+            echo "$HOST"
+            curl --proto '=https' --connect-timeout 8 --max-time 15 -sS -o /dev/null -w 'HTTP %{http_code}\n' "https://$HOST/v3/client_info" || true
+          done
+      - name: Build real Android core and debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug -PrustAbis=arm64-v8a -PfakeCore=false --no-daemon --stacktrace
+      - name: Verify APK signature, native libs, and Android TLS packaging
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=$(find android/app/build/outputs/apk/debug -name '*.apk' -print -quit)
+          test -n "$APK"
+          unzip -tq "$APK"
+          unzip -l "$APK" | grep -F 'lib/arm64-v8a/libiloader_bridge.so'
+          unzip -l "$APK" | grep -F 'lib/arm64-v8a/libksu_usb_helper.so'
+          unzip -p "$APK" lib/arm64-v8a/libiloader_bridge.so > /tmp/iloader_bridge.so
+          unzip -p "$APK" lib/arm64-v8a/libksu_usb_helper.so > /tmp/ksu_usb_helper
+          file /tmp/ksu_usb_helper
+          readelf -h /tmp/ksu_usb_helper | grep -F 'AArch64'
+          readelf --dyn-syms --wide /tmp/iloader_bridge.so > /tmp/iloader-symbols.txt
+          if grep -F Java_io_github_souitouiop_iloader_core_RealCore_initializeTls /tmp/iloader-symbols.txt; then exit 1; fi
+          "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify "$APK"
+          "$ANDROID_HOME/build-tools/37.0.0/aapt" dump xmltree "$APK" AndroidManifest.xml > /tmp/manifest.txt
+          grep -F 'android:usesCleartextTraffic' /tmp/manifest.txt
+          TAG_NAME="${GITHUB_REF_NAME:-dev}"
+          OUT_APK="IosRefresher-${TAG_NAME}-arm64-debug.apk"
+          cp "$APK" "$OUT_APK"
+          sha256sum "$OUT_APK" | tee "${OUT_APK}.sha256"
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: IosRefresher-arm64-debug
+          path: |
+            IosRefresher-*-arm64-debug.apk
+            IosRefresher-*-arm64-debug.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT_APK="IosRefresher-${GITHUB_REF_NAME}-arm64-debug.apk"
+          SHA=$(awk '{print $1}' "${OUT_APK}.sha256")
+          NOTES="## Ios Refresher ${GITHUB_REF_NAME}
+
+          ARM64 Android APK with KernelSU root USB bridge, iOS/iPadOS USB device detection, Apple ID / iCloud login (SRP + Anisette V3 + 2FA), installed app listing, and local IPA caching for one-tap refreshing.
+
+          - **SHA-256:** \`${SHA}\`
+          - **Package ID:** \`com.codmd.iosrefresher\`
+          - **Requirements:** Android ARM64, KernelSU root (falls back to standard Android USB if root is not granted), USB data cable, iOS/iPadOS device."
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$OUT_APK" "${OUT_APK}.sha256" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$OUT_APK" "${OUT_APK}.sha256" \
+              --title "Ios Refresher ${GITHUB_REF_NAME}" \
+              --notes "$NOTES"
+          fi
