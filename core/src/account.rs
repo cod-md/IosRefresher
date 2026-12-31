@@ -158,6 +158,10 @@ impl Core {
                         .upgrade()
                         .ok_or_else(|| report!("iloader core was shut down"))?;
                     let (tx, rx) = oneshot::channel::<String>();
+                    let fallback_sms_id = params
+                        .selected_number_id
+                        .or_else(|| params.numbers.first().map(|n| n.id))
+                        .unwrap_or(1);
                     *core.pending_two_factor.lock().unwrap() = Some(tx);
                     core.host.emit(CoreEvent::TwoFactorRequired(params));
 
@@ -168,13 +172,7 @@ impl Core {
                         .map_err(|_| report!("2FA request was dropped"))?;
                     Ok(match code.as_str() {
                         "__RESEND__" => TwoFactorCallbackResponse::SendToDevices,
-                        "__SMS__" => {
-                            let phone_id = params
-                                .selected_number_id
-                                .or_else(|| params.numbers.first().map(|n| n.id))
-                                .unwrap_or(1);
-                            TwoFactorCallbackResponse::SendSms(phone_id)
-                        }
+                        "__SMS__" => TwoFactorCallbackResponse::SendSms(fallback_sms_id),
                         "__CANCEL__" => TwoFactorCallbackResponse::Abort,
                         _ => TwoFactorCallbackResponse::SubmitCode(code),
                     })
