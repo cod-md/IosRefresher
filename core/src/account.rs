@@ -166,7 +166,18 @@ impl Core {
                     let code = result
                         .map_err(|_| report!("Timed out waiting for the 2FA code"))?
                         .map_err(|_| report!("2FA request was dropped"))?;
-                    Ok(TwoFactorCallbackResponse::SubmitCode(code))
+                    Ok(match code.as_str() {
+                        "__RESEND__" => TwoFactorCallbackResponse::SendToDevices,
+                        "__SMS__" => {
+                            let phone_id = params
+                                .selected_number_id
+                                .or_else(|| params.numbers.first().map(|n| n.id))
+                                .unwrap_or(1);
+                            TwoFactorCallbackResponse::SendSms(phone_id)
+                        }
+                        "__CANCEL__" => TwoFactorCallbackResponse::Abort,
+                        _ => TwoFactorCallbackResponse::SubmitCode(code),
+                    })
                 }
                 .boxed()
             }

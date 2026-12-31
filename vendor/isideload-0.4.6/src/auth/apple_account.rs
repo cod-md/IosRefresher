@@ -890,9 +890,16 @@ impl AppleAccount {
         if let Some(plist::Value::String(s)) = status.get("au") {
             return Ok(match s.as_str() {
                 "trustedDeviceSecondaryAuth" => LoginState::NeedsDevice2FA,
-                "secondaryAuth" => LoginState::NeedsSMS2FA(
-                    1, /* Just start by trying 1, user can correct after */
-                ),
+                "secondaryAuth" => {
+                    self.update_trusted_numbers().await;
+                    let phone_id = self
+                        .trusted_phone_numbers
+                        .as_ref()
+                        .and_then(|nums| nums.first())
+                        .map(|n| n.id)
+                        .unwrap_or(1);
+                    LoginState::NeedsSMS2FA(phone_id)
+                }
                 "repair" => LoginState::LoggedIn, // Just means that you don't have 2FA set up
                 unknown => LoginState::NeedsExtraStep(unknown.to_string()),
             });

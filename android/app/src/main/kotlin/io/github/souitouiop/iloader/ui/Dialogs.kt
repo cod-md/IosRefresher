@@ -42,7 +42,13 @@ import top.yukonga.miuix.kmp.preference.CheckboxPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
-fun TwoFactorDialog(show: Boolean, onSubmit: (String) -> Boolean) {
+fun TwoFactorDialog(
+    show: Boolean,
+    onSubmit: (String) -> Boolean,
+    onResend: () -> Unit,
+    onSendSms: () -> Unit,
+    onCancel: () -> Unit,
+) {
     var code by remember { mutableStateOf("") }
     val focus = remember { FocusRequester() }
     LaunchedEffect(show) {
@@ -55,7 +61,8 @@ fun TwoFactorDialog(show: Boolean, onSubmit: (String) -> Boolean) {
     OverlayDialog(
         show = show,
         title = stringResource(R.string.apple_id_two_factor_title),
-        summary = stringResource(R.string.apple_id_two_factor_prompt),
+        summary = stringResource(R.string.apple_id_two_factor_prompt) +
+            "\n\nNo popup? On your iPhone/iPad open Settings → [Your Name] → Sign-In & Security → Two-Factor Authentication → Get Verification Code.",
     ) {
         TextField(
             value = code,
@@ -66,13 +73,32 @@ fun TwoFactorDialog(show: Boolean, onSubmit: (String) -> Boolean) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
             modifier = Modifier.fillMaxWidth().focusRequester(focus),
         )
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(14.dp))
         TextButton(
             text = stringResource(R.string.apple_id_submit),
             onClick = { if (onSubmit(code)) code = "" },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.textButtonColorsPrimary(),
         )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                text = "Resend",
+                onClick = onResend,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = "Send SMS",
+                onClick = onSendSms,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(
+                text = stringResource(R.string.common_cancel),
+                onClick = onCancel,
+                colors = ButtonDefaults.textButtonColors(textColor = MiuixTheme.colorScheme.error),
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 

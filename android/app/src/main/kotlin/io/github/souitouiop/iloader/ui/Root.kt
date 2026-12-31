@@ -82,7 +82,13 @@ fun IloaderRoot(vm: AppViewModel = viewModel()) {
                 }
             }
             StatusPill(vm.status, Modifier.align(Alignment.BottomCenter))
-            TwoFactorDialog(show = vm.twoFactorOpen, onSubmit = vm::submitTwoFactor)
+            TwoFactorDialog(
+                show = vm.twoFactorOpen,
+                onSubmit = vm::submitTwoFactor,
+                onResend = vm::resendTwoFactor,
+                onSendSms = vm::sendSmsTwoFactor,
+                onCancel = vm::cancelTwoFactor,
+            )
             MaxCertsDialog(state = vm.maxCerts, onRespond = vm::respondMaxCerts)
             PairingDialog(device = vm.pairingDevice, state = vm.pairState, onCancel = vm::cancelPairing)
             ErrorSheet(

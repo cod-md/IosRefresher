@@ -87,11 +87,26 @@ fn format_non_plist_error(
     format!("{context} returned HTTP {status} via {version:?} (server: {srv}, type: {ct}{title_part}).{hint}")
 }
 
+fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut current = err.source();
+    while let Some(cause) = current {
+        parts.push(cause.to_string());
+        if parts.len() >= 8 {
+            break;
+        }
+        current = cause.source();
+    }
+    parts.join(" -> ")
+}
+
 pub struct GrandSlam {
     pub client: reqwest_middleware::ClientWithMiddleware,
     pub client_info: AnisetteClientInfo,
     url_bag: Dictionary,
     use_connection_close: bool,
+    debug: bool,
+    proxy_url: Option<String>,
 }
 
 impl GrandSlam {
@@ -121,6 +136,8 @@ impl GrandSlam {
                         client_info,
                         url_bag,
                         use_connection_close: use_conn_close,
+                        debug,
+                        proxy_url,
                     });
                 }
                 Err(err) => {
@@ -356,17 +373,66 @@ impl GrandSlam {
         additional_headers: Option<HeaderMap>,
         retry_limit: Option<u32>,
     ) -> Result<Dictionary, Report> {
-        let result = self
-            .post(url)?
-            .headers(
-                additional_headers
-                    .clone()
-                    .unwrap_or_else(reqwest::header::HeaderMap::new),
-            )
-            .body(plist_to_xml_string(body))
-            .send()
-            .await
-            .context("Failed to send grandslam request")?;
+        let extra = additional_headers
+            .clone()
+            .unwrap_or_else(reqwest::header::HeaderMap::new);
+        let xml_body = plist_to_xml_string(body);
+
+        let attempts = [
+            (self.use_connection_close, true),
+            (!self.use_connection_close, false),
+            (self.use_connection_close, false),
+        ];
+        let mut response_opt = None;
+        let mut last_send_err: Option<String> = None;
+
+        for (idx, (use_h1, use_existing)) in attempts.into_iter().enumerate() {
+            if idx > 0 {
+                #[cfg(not(feature = "wasm"))]
+                tokio::time::sleep(std::time::Duration::from_millis(450 * idx as u64)).await;
+            }
+            let client = if use_existing {
+                self.client.clone()
+            } else {
+                match Self::build_client_with_mode(self.debug, self.proxy_url.clone(), use_h1) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        last_send_err = Some(e.to_string());
+                        continue;
+                    }
+                }
+            };
+            let mut headers = Self::base_headers_mode(&self.client_info, false, use_h1)?;
+            headers.extend(extra.clone());
+            match client
+                .post(url)
+                .headers(headers)
+                .body(xml_body.clone())
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    response_opt = Some(resp);
+                    break;
+                }
+                Err(e) => {
+                    let chain = format_error_chain(&e);
+                    let mode = if use_h1 { "h1" } else { "h2" };
+                    warn!("GrandSlam POST attempt {idx} ({mode}) send failed: {chain}");
+                    last_send_err = Some(format!(
+                        "Failed to send grandslam request to {url} ({mode}): {chain}"
+                    ));
+                }
+            }
+        }
+
+        let Some(result) = response_opt else {
+            bail!(
+                "{}",
+                last_send_err
+                    .unwrap_or_else(|| format!("Failed to send grandslam request to {url}"))
+            );
+        };
 
         let status = result.status();
         let version = result.version();
@@ -502,6 +568,8 @@ impl GrandSlam {
         let client = {
             let mut b = ClientBuilder::new()
                 .add_root_certificate(cert)
+                .connect_timeout(std::time::Duration::from_secs(12))
+                .timeout(std::time::Duration::from_secs(25))
                 .pool_max_idle_per_host(0)
                 .danger_accept_invalid_certs(debug)
                 .connection_verbose(debug);

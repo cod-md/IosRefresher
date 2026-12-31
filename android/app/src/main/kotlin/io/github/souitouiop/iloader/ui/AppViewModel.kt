@@ -185,6 +185,21 @@ class AppViewModel(private val app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    fun resendTwoFactor() {
+        core.submitTwoFactor("__RESEND__")
+        twoFactorOpen = false
+    }
+
+    fun sendSmsTwoFactor() {
+        core.submitTwoFactor("__SMS__")
+        twoFactorOpen = false
+    }
+
+    fun cancelTwoFactor() {
+        core.submitTwoFactor("__CANCEL__")
+        twoFactorOpen = false
+    }
+
     fun respondMaxCerts(serials: List<String>?) {
         core.respondMaxCerts(serials?.takeIf { it.isNotEmpty() })
         maxCerts = null

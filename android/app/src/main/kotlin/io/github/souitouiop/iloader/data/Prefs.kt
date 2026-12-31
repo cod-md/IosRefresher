@@ -27,13 +27,17 @@ class Prefs(context: Context) {
     suspend fun setLang(value: String) = store.edit { it[LANG] = value }
 
     companion object {
-        const val DEFAULT_ANISETTE = "ani.jkcoxson.com"
+        const val DEFAULT_ANISETTE = "ani.iloader.app"
         const val LANG_SYSTEM = "system"
 
         /** Anisette presets: server to display name. */
         val ANISETTE_PRESETS = listOf(
+            "ani.iloader.app" to "iloader (official)",
+            "new.ani.sidestore.io" to "SideStore (New)",
+            "ani2.stikstore.app" to "StikStore 2",
+            "ani3.stikstore.app" to "StikStore 3",
             "ani.jkcoxson.com" to "Jkcoxson",
-            "ani2.stikstore.app" to "StikStore (secondary)",
+            "mac-ani.jkcoxson.com" to "Jkcoxson (Mac)",
         )
 
         /** Selectable languages: tag to own-language name. */
