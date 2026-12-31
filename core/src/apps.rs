@@ -1,4 +1,4 @@
-use idevice::installation_proxy::InstallationProxyClient;
+use idevice::{IdeviceService, installation_proxy::InstallationProxyClient};
 use serde::{Deserialize, Serialize};
 
 use crate::{Core, device::get_provider, error::AppError};
