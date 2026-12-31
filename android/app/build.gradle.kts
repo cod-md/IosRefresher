@@ -109,8 +109,8 @@ android {
         applicationId = "com.codmd.iosrefresher"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         // -PfakeCore=true runs the UI against FakeCore instead of the Rust library.
         buildConfigField("boolean", "USE_FAKE_CORE", (providers.gradleProperty("fakeCore").orNull == "true").toString())

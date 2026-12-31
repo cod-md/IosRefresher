@@ -58,6 +58,8 @@ fn is_retryable_status(status: reqwest::StatusCode) -> bool {
 fn format_non_plist_error(
     context: &str,
     status: reqwest::StatusCode,
+    version: reqwest::Version,
+    server: &str,
     content_type: &str,
     body: &str,
 ) -> String {
@@ -66,6 +68,11 @@ fn format_non_plist_error(
     } else {
         content_type
     };
+    let srv = if server.is_empty() {
+        "unknown"
+    } else {
+        server
+    };
     let title_part = extract_html_title(body)
         .map(|t| format!("; title: \"{t}\""))
         .unwrap_or_default();
@@ -73,91 +80,111 @@ fn format_non_plist_error(
         || status == reqwest::StatusCode::FORBIDDEN
         || is_html_body(body)
     {
-        " Apple's edge server (or a VPN/proxy/ISP on this network) rejected or intercepted gsa.apple.com. Try disabling any VPN/proxy, switching between Wi-Fi and mobile data, or retrying in a few minutes."
+        " Apple's edge server (or a VPN/proxy/ISP on this network) rejected or intercepted gsa.apple.com. Try switching between Wi-Fi and mobile data or using a VPN, then retry."
     } else {
         ""
     };
-    format!("{context} returned HTTP {status} ({ct}{title_part}).{hint}")
+    format!("{context} returned HTTP {status} via {version:?} (server: {srv}, type: {ct}{title_part}).{hint}")
 }
 
 pub struct GrandSlam {
     pub client: reqwest_middleware::ClientWithMiddleware,
     pub client_info: AnisetteClientInfo,
     url_bag: Dictionary,
+    use_connection_close: bool,
 }
 
 impl GrandSlam {
-    /// Create a new GrandSlam instance
+    /// Create a new GrandSlam instance.
     ///
-    /// # Arguments
-    /// - `client`: The reqwest client to use for requests
+    /// Tries fresh HTTP/1.1 connections first (so `http1_title_case_headers()` and
+    /// `Connection: close` are RFC-compliant and keep-alive slots are never exhausted),
+    /// then falls back to default HTTP/2 with `Connection` omitted if HTTP/1.1 receives
+    /// a 503/HTML edge response.
     pub async fn new(
         client_info: AnisetteClientInfo,
         debug: bool,
         proxy_url: Option<String>,
     ) -> Result<Self, Report> {
-        let client =
-            Self::build_reqwest_client(debug, proxy_url).context("Failed to build HTTP client")?;
-        let base_headers = Self::base_headers(&client_info, false)?;
-        let url_bag = Self::fetch_url_bag(&client, base_headers).await?;
-        Ok(Self {
-            client,
-            client_info,
-            url_bag,
-        })
+        let mut errors = Vec::new();
+        for (http1_only, use_conn_close) in [(true, true), (false, false)] {
+            let client = Self::build_client_with_mode(debug, proxy_url.clone(), http1_only)
+                .context("Failed to build HTTP client")?;
+            let base_headers = Self::base_headers_mode(&client_info, false, use_conn_close)?;
+            match Self::fetch_url_bag_mode(&client, base_headers, use_conn_close).await {
+                Ok(url_bag) => {
+                    debug!(
+                        "GrandSlam initialized (http1_only={http1_only}, connection_close={use_conn_close})"
+                    );
+                    return Ok(Self {
+                        client,
+                        client_info,
+                        url_bag,
+                        use_connection_close: use_conn_close,
+                    });
+                }
+                Err(err) => {
+                    warn!("GrandSlam URL bag failed (http1_only={http1_only}): {err}");
+                    errors.push(err.to_string());
+                }
+            }
+        }
+        bail!("{}", errors.last().cloned().unwrap_or_else(|| "Failed to initialize GrandSlam".into()));
     }
 
     /// Fetch the URL bag from GrandSlam and cache it.
-    ///
-    /// Uses bodyless GET header profiles (omitting Content-Type on the first attempts),
-    /// retries on transient 429/5xx or HTML responses, and surfaces the real HTTP status
-    /// and HTML title when Apple's edge or a proxy returns an HTML error page.
     pub async fn fetch_url_bag(
         client: &reqwest_middleware::ClientWithMiddleware,
         base_headers: HeaderMap,
     ) -> Result<Dictionary, Report> {
-        debug!("Fetching URL bag from GrandSlam");
+        Self::fetch_url_bag_mode(client, base_headers, true).await
+    }
+
+    async fn fetch_url_bag_mode(
+        client: &reqwest_middleware::ClientWithMiddleware,
+        base_headers: HeaderMap,
+        use_connection_close: bool,
+    ) -> Result<Dictionary, Report> {
+        let mode = if use_connection_close { "h1" } else { "h2" };
+        debug!("Fetching URL bag from GrandSlam (mode={mode})");
 
         let mut minimal_akd = HeaderMap::new();
         minimal_akd.insert("Accept", HeaderValue::from_static("text/x-xml-plist"));
         minimal_akd.insert(
-            "X-Mme-Client-Info",
+            "X-MMe-Client-Info",
             HeaderValue::from_static(URL_BAG_CLIENT_INFO),
         );
         minimal_akd.insert("User-Agent", HeaderValue::from_static("akd/1.0"));
-        minimal_akd.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
+        if use_connection_close {
+            minimal_akd.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
+        }
 
         let mut legacy_cf = HeaderMap::new();
         legacy_cf.insert("Accept", HeaderValue::from_static("text/x-xml-plist"));
         legacy_cf.insert(
-            "X-Mme-Client-Info",
+            "X-MMe-Client-Info",
             HeaderValue::from_static(URL_BAG_LEGACY_CLIENT_INFO),
         );
         legacy_cf.insert(
             "User-Agent",
             HeaderValue::from_static("akd/1.0 CFNetwork/808.1.4"),
         );
-        legacy_cf.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
+        if use_connection_close {
+            legacy_cf.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
+        }
 
         let mut base_no_ct = base_headers.clone();
         base_no_ct.remove("Content-Type");
         base_no_ct.insert(
-            "X-Mme-Client-Info",
+            "X-MMe-Client-Info",
             HeaderValue::from_static(URL_BAG_CLIENT_INFO),
         );
         base_no_ct.insert("User-Agent", HeaderValue::from_static("akd/1.0"));
-
-        let mut base_legacy = base_headers;
-        base_legacy.insert(
-            "X-Mme-Client-Info",
-            HeaderValue::from_static(URL_BAG_LEGACY_CLIENT_INFO),
-        );
 
         let profiles = [
             ("minimal-akd", minimal_akd),
             ("legacy-cfnetwork", legacy_cf),
             ("base-no-ct-akd", base_no_ct),
-            ("base-legacy", base_legacy),
         ];
 
         let mut last_err: Option<String> = None;
@@ -165,9 +192,9 @@ impl GrandSlam {
         for (idx, (label, headers)) in profiles.into_iter().enumerate() {
             if idx > 0 {
                 #[cfg(not(feature = "wasm"))]
-                tokio::time::sleep(std::time::Duration::from_millis(450 * idx as u64)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(400 * idx as u64)).await;
             }
-            debug!("Fetching URL bag (profile={label})");
+            debug!("Fetching URL bag (mode={mode}, profile={label})");
             let response = client
                 .get(URL_BAG)
                 .headers(headers)
@@ -176,6 +203,13 @@ impl GrandSlam {
                 .context("Failed to fetch URL Bag")?;
 
             let status = response.status();
+            let version = response.version();
+            let server = response
+                .headers()
+                .get(reqwest::header::SERVER)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
             let content_type = response
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
@@ -191,10 +225,12 @@ impl GrandSlam {
                 let diag = format_non_plist_error(
                     "Apple GrandSlam URL Bag",
                     status,
+                    version,
+                    &server,
                     &content_type,
                     &body,
                 );
-                warn!("URL Bag attempt {label} failed: {diag}");
+                warn!("URL Bag attempt {mode}/{label} failed: {diag}");
                 last_err = Some(diag);
                 if is_retryable_status(status) || is_html_body(&body) {
                     continue;
@@ -213,9 +249,9 @@ impl GrandSlam {
                 }
                 Err(e) => {
                     let diag = format!(
-                        "Failed to parse URL Bag plist (HTTP {status}, {content_type}): {e}"
+                        "Failed to parse URL Bag plist (HTTP {status}, {version:?}, server: {server}, {content_type}): {e}"
                     );
-                    warn!("URL Bag attempt {label} parse failed: {diag}");
+                    warn!("URL Bag attempt {mode}/{label} parse failed: {diag}");
                     last_err = Some(diag);
                 }
             }
@@ -239,7 +275,11 @@ impl GrandSlam {
         let builder = self
             .client
             .get(url)
-            .headers(Self::base_headers(&self.client_info, false)?);
+            .headers(Self::base_headers_mode(
+                &self.client_info,
+                false,
+                self.use_connection_close,
+            )?);
 
         Ok(builder)
     }
@@ -248,7 +288,11 @@ impl GrandSlam {
         let builder = self
             .client
             .get(url)
-            .headers(Self::base_headers(&self.client_info, true)?);
+            .headers(Self::base_headers_mode(
+                &self.client_info,
+                true,
+                self.use_connection_close,
+            )?);
 
         Ok(builder)
     }
@@ -257,7 +301,11 @@ impl GrandSlam {
         let builder = self
             .client
             .put(url)
-            .headers(Self::base_headers(&self.client_info, true)?);
+            .headers(Self::base_headers_mode(
+                &self.client_info,
+                true,
+                self.use_connection_close,
+            )?);
 
         Ok(builder)
     }
@@ -266,7 +314,11 @@ impl GrandSlam {
         let builder = self
             .client
             .post(url)
-            .headers(Self::base_headers(&self.client_info, false)?);
+            .headers(Self::base_headers_mode(
+                &self.client_info,
+                false,
+                self.use_connection_close,
+            )?);
 
         Ok(builder)
     }
@@ -275,7 +327,11 @@ impl GrandSlam {
         let builder = self
             .client
             .post(url)
-            .headers(Self::base_headers(&self.client_info, true)?);
+            .headers(Self::base_headers_mode(
+                &self.client_info,
+                true,
+                self.use_connection_close,
+            )?);
 
         Ok(builder)
     }
@@ -284,7 +340,11 @@ impl GrandSlam {
         let builder = self
             .client
             .patch(url)
-            .headers(Self::base_headers(&self.client_info, false)?);
+            .headers(Self::base_headers_mode(
+                &self.client_info,
+                false,
+                self.use_connection_close,
+            )?);
 
         Ok(builder)
     }
@@ -309,6 +369,13 @@ impl GrandSlam {
             .context("Failed to send grandslam request")?;
 
         let status = result.status();
+        let version = result.version();
+        let server = result
+            .headers()
+            .get(reqwest::header::SERVER)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         if let Some(retries) = retry_limit
             && is_retryable_status(status)
         {
@@ -327,7 +394,7 @@ impl GrandSlam {
                 ))
                 .await;
             } else {
-                bail!("Received HTTP {status} from grandslam, no retries left");
+                bail!("Received HTTP {status} via {version:?} (server: {server}) from grandslam, no retries left");
             }
         }
 
@@ -345,7 +412,7 @@ impl GrandSlam {
         if !status.is_success() || is_html_body(&resp) {
             bail!(
                 "{}",
-                format_non_plist_error("Apple GrandSlam", status, &content_type, &resp)
+                format_non_plist_error("Apple GrandSlam", status, version, &server, &content_type, &resp)
             );
         }
 
@@ -365,9 +432,10 @@ impl GrandSlam {
         Ok(response_plist)
     }
 
-    fn base_headers(
+    fn base_headers_mode(
         client_info: &AnisetteClientInfo,
         sms: bool,
+        use_connection_close: bool,
     ) -> Result<reqwest::header::HeaderMap, Report> {
         let mut headers = reqwest::header::HeaderMap::new();
         if !sms {
@@ -378,7 +446,7 @@ impl GrandSlam {
             headers.insert("Accept", HeaderValue::from_static("application/json"));
         }
         headers.insert(
-            "X-Mme-Client-Info",
+            "X-MMe-Client-Info",
             HeaderValue::from_str(&client_info.client_info)?,
         );
         headers.insert(
@@ -396,37 +464,57 @@ impl GrandSlam {
             "X-Apple-App-Info",
             HeaderValue::from_static("com.apple.gs.xcode.auth"),
         );
-        headers.insert(
-            reqwest::header::CONNECTION,
-            HeaderValue::from_static("close"),
-        );
+        if use_connection_close {
+            headers.insert(
+                reqwest::header::CONNECTION,
+                HeaderValue::from_static("close"),
+            );
+        }
 
         Ok(headers)
     }
 
-    /// Build a reqwest client with the Apple root certificate
-    ///
-    /// # Arguments
-    /// - `debug`: DANGER, If true, accept invalid certificates and enable verbose connection logging
-    /// # Errors
-    /// Returns an error if the reqwest client cannot be built
+    /// Build a reqwest client with the Apple root certificate.
     pub fn build_reqwest_client(
         #[cfg(not(feature = "wasm"))] debug: bool,
         #[cfg(feature = "wasm")] _debug: bool,
         proxy_url: Option<String>,
     ) -> Result<reqwest_middleware::ClientWithMiddleware, Report> {
+        Self::build_client_with_mode(
+            #[cfg(not(feature = "wasm"))]
+            debug,
+            #[cfg(feature = "wasm")]
+            _debug,
+            proxy_url,
+            true,
+        )
+    }
+
+    fn build_client_with_mode(
+        #[cfg(not(feature = "wasm"))] debug: bool,
+        #[cfg(feature = "wasm")] _debug: bool,
+        proxy_url: Option<String>,
+        http1_only: bool,
+    ) -> Result<reqwest_middleware::ClientWithMiddleware, Report> {
         #[cfg(not(feature = "wasm"))]
         let cert = Certificate::from_der(APPLE_ROOT)?;
         #[cfg(not(feature = "wasm"))]
-        let client = ClientBuilder::new()
-            .add_root_certificate(cert)
-            .http1_title_case_headers()
-            .danger_accept_invalid_certs(debug)
-            .connection_verbose(debug)
-            // .pool_max_idle_per_host(0)
-            .build()?;
+        let client = {
+            let mut b = ClientBuilder::new()
+                .add_root_certificate(cert)
+                .pool_max_idle_per_host(0)
+                .danger_accept_invalid_certs(debug)
+                .connection_verbose(debug);
+            if http1_only {
+                b = b.http1_only().http1_title_case_headers();
+            }
+            b.build()?
+        };
         #[cfg(feature = "wasm")]
-        let client = ClientBuilder::new().build()?;
+        let client = {
+            let _ = http1_only;
+            ClientBuilder::new().build()?
+        };
 
         let builder = MwClientBuilder::new(client);
         let builder = if let Some(proxy_url) = proxy_url {
