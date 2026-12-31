@@ -19,7 +19,66 @@ use crate::{SideloadError, anisette::AnisetteClientInfo, util::plist::PlistDataE
 
 const URL_BAG: &str = "https://gsa.apple.com/grandslam/GsService2/lookup";
 const URL_BAG_CLIENT_INFO: &str =
+    "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+const URL_BAG_LEGACY_CLIENT_INFO: &str =
     "<Mac15,7> <Mac OS X;27.0;26A5378j> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+
+fn is_html_body(body: &str) -> bool {
+    let trimmed = body.trim_start().to_ascii_lowercase();
+    trimmed.starts_with("<!doctype html") || trimmed.starts_with("<html")
+}
+
+fn extract_html_title(body: &str) -> Option<String> {
+    let lower = body.to_ascii_lowercase();
+    let start = lower.find("<title")?;
+    let after_open = lower[start..].find('>')? + start + 1;
+    let end = lower[after_open..].find("</title>")? + after_open;
+    let title = body[after_open..end]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if title.is_empty() {
+        None
+    } else {
+        Some(title.chars().take(120).collect())
+    }
+}
+
+fn is_retryable_status(status: reqwest::StatusCode) -> bool {
+    matches!(
+        status,
+        reqwest::StatusCode::TOO_MANY_REQUESTS
+            | reqwest::StatusCode::INTERNAL_SERVER_ERROR
+            | reqwest::StatusCode::BAD_GATEWAY
+            | reqwest::StatusCode::SERVICE_UNAVAILABLE
+            | reqwest::StatusCode::GATEWAY_TIMEOUT
+    )
+}
+
+fn format_non_plist_error(
+    context: &str,
+    status: reqwest::StatusCode,
+    content_type: &str,
+    body: &str,
+) -> String {
+    let ct = if content_type.is_empty() {
+        "unknown"
+    } else {
+        content_type
+    };
+    let title_part = extract_html_title(body)
+        .map(|t| format!("; title: \"{t}\""))
+        .unwrap_or_default();
+    let hint = if status == reqwest::StatusCode::SERVICE_UNAVAILABLE
+        || status == reqwest::StatusCode::FORBIDDEN
+        || is_html_body(body)
+    {
+        " Apple's edge server (or a VPN/proxy/ISP on this network) rejected or intercepted gsa.apple.com. Try disabling any VPN/proxy, switching between Wi-Fi and mobile data, or retrying in a few minutes."
+    } else {
+        ""
+    };
+    format!("{context} returned HTTP {status} ({ct}{title_part}).{hint}")
+}
 
 pub struct GrandSlam {
     pub client: reqwest_middleware::ClientWithMiddleware,
@@ -48,36 +107,124 @@ impl GrandSlam {
         })
     }
 
-    /// Fetch the URL bag from GrandSlam and cache it
+    /// Fetch the URL bag from GrandSlam and cache it.
+    ///
+    /// Uses bodyless GET header profiles (omitting Content-Type on the first attempts),
+    /// retries on transient 429/5xx or HTML responses, and surfaces the real HTTP status
+    /// and HTML title when Apple's edge or a proxy returns an HTML error page.
     pub async fn fetch_url_bag(
         client: &reqwest_middleware::ClientWithMiddleware,
-        mut base_headers: HeaderMap,
+        base_headers: HeaderMap,
     ) -> Result<Dictionary, Report> {
         debug!("Fetching URL bag from GrandSlam");
-        // Sending the android client info gets us the wrong url bag, so we lie for this request
-        base_headers.insert(
+
+        let mut minimal_akd = HeaderMap::new();
+        minimal_akd.insert("Accept", HeaderValue::from_static("text/x-xml-plist"));
+        minimal_akd.insert(
             "X-Mme-Client-Info",
-            HeaderValue::from_str(URL_BAG_CLIENT_INFO)?,
+            HeaderValue::from_static(URL_BAG_CLIENT_INFO),
         );
-        let resp = client
-            .get(URL_BAG)
-            .headers(base_headers)
-            .send()
-            .await
-            .context("Failed to fetch URL Bag")?
-            .text()
-            .await
-            .context("Failed to read URL Bag response text")?;
+        minimal_akd.insert("User-Agent", HeaderValue::from_static("akd/1.0"));
+        minimal_akd.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
 
-        let dict: Dictionary =
-            plist::from_bytes(resp.as_bytes()).context("Failed to parse URL Bag plist")?;
-        let urls = dict
-            .get("urls")
-            .and_then(|v| v.as_dictionary())
-            .cloned()
-            .ok_or_else(|| report!("URL Bag plist missing 'urls' dictionary"))?;
+        let mut legacy_cf = HeaderMap::new();
+        legacy_cf.insert("Accept", HeaderValue::from_static("text/x-xml-plist"));
+        legacy_cf.insert(
+            "X-Mme-Client-Info",
+            HeaderValue::from_static(URL_BAG_LEGACY_CLIENT_INFO),
+        );
+        legacy_cf.insert(
+            "User-Agent",
+            HeaderValue::from_static("akd/1.0 CFNetwork/808.1.4"),
+        );
+        legacy_cf.insert(reqwest::header::CONNECTION, HeaderValue::from_static("close"));
 
-        Ok(urls)
+        let mut base_no_ct = base_headers.clone();
+        base_no_ct.remove("Content-Type");
+        base_no_ct.insert(
+            "X-Mme-Client-Info",
+            HeaderValue::from_static(URL_BAG_CLIENT_INFO),
+        );
+        base_no_ct.insert("User-Agent", HeaderValue::from_static("akd/1.0"));
+
+        let mut base_legacy = base_headers;
+        base_legacy.insert(
+            "X-Mme-Client-Info",
+            HeaderValue::from_static(URL_BAG_LEGACY_CLIENT_INFO),
+        );
+
+        let profiles = [
+            ("minimal-akd", minimal_akd),
+            ("legacy-cfnetwork", legacy_cf),
+            ("base-no-ct-akd", base_no_ct),
+            ("base-legacy", base_legacy),
+        ];
+
+        let mut last_err: Option<String> = None;
+
+        for (idx, (label, headers)) in profiles.into_iter().enumerate() {
+            if idx > 0 {
+                #[cfg(not(feature = "wasm"))]
+                tokio::time::sleep(std::time::Duration::from_millis(450 * idx as u64)).await;
+            }
+            debug!("Fetching URL bag (profile={label})");
+            let response = client
+                .get(URL_BAG)
+                .headers(headers)
+                .send()
+                .await
+                .context("Failed to fetch URL Bag")?;
+
+            let status = response.status();
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let body = response
+                .text()
+                .await
+                .context("Failed to read URL Bag response text")?;
+
+            if !status.is_success() || is_html_body(&body) {
+                let diag = format_non_plist_error(
+                    "Apple GrandSlam URL Bag",
+                    status,
+                    &content_type,
+                    &body,
+                );
+                warn!("URL Bag attempt {label} failed: {diag}");
+                last_err = Some(diag);
+                if is_retryable_status(status) || is_html_body(&body) {
+                    continue;
+                }
+                bail!("{}", last_err.unwrap_or_else(|| "URL Bag request failed".into()));
+            }
+
+            match plist::from_bytes::<Dictionary>(body.as_bytes()) {
+                Ok(dict) => {
+                    let urls = dict
+                        .get("urls")
+                        .and_then(|v| v.as_dictionary())
+                        .cloned()
+                        .ok_or_else(|| report!("URL Bag plist missing 'urls' dictionary"))?;
+                    return Ok(urls);
+                }
+                Err(e) => {
+                    let diag = format!(
+                        "Failed to parse URL Bag plist (HTTP {status}, {content_type}): {e}"
+                    );
+                    warn!("URL Bag attempt {label} parse failed: {diag}");
+                    last_err = Some(diag);
+                }
+            }
+        }
+
+        bail!(
+            "{}",
+            last_err.unwrap_or_else(|| "Failed to fetch URL Bag after retries".into())
+        );
     }
 
     pub fn get_url(&self, key: &str) -> Result<String, Report> {
@@ -161,14 +308,17 @@ impl GrandSlam {
             .await
             .context("Failed to send grandslam request")?;
 
+        let status = result.status();
         if let Some(retries) = retry_limit
-            && result.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+            && is_retryable_status(status)
         {
             if retries > 0 {
                 warn!(
-                    "Received 429 Too Many Requests, retrying request ({} retries left)",
+                    "Received HTTP {status} from grandslam, retrying request ({} retries left)",
                     retries
                 );
+                #[cfg(not(feature = "wasm"))]
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
                 return Box::pin(self.plist_request(
                     url,
                     body,
@@ -177,16 +327,27 @@ impl GrandSlam {
                 ))
                 .await;
             } else {
-                bail!("Received 429 Too Many Requests, no retries left");
+                bail!("Received HTTP {status} from grandslam, no retries left");
             }
         }
 
+        let content_type = result
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         let resp = result
-            .error_for_status()
-            .context("Received error response from grandslam")?
             .text()
             .await
             .context("Failed to read grandslam response as text")?;
+
+        if !status.is_success() || is_html_body(&resp) {
+            bail!(
+                "{}",
+                format_non_plist_error("Apple GrandSlam", status, &content_type, &resp)
+            );
+        }
 
         let dict: Dictionary = plist::from_bytes(resp.as_bytes())
             .context("Failed to parse grandslam response plist")

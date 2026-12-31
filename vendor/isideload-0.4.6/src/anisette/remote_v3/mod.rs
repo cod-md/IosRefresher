@@ -142,7 +142,7 @@ impl AnisetteProvider for RemoteV3AnisetteProvider {
         let _ = info;
         Ok(AnisetteClientInfo {
             client_info: "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>".to_string(),
-            user_agent: "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0".to_string(),
+            user_agent: "akd/1.0".to_string(),
         })
     }
 

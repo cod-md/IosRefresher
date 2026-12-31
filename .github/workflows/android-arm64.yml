@@ -9,6 +9,7 @@ on:
       - '.github/workflows/android-arm64.yml'
       - 'android/**'
       - 'core/**'
+      - 'vendor/**'
       - 'Cargo.lock'
       - 'Cargo.toml'
 
